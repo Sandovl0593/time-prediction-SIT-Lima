@@ -99,14 +99,6 @@ def main():
     args = parse_args()
 
     lima_graph_dir = os.path.join("src", "data", "processedLima")
-    lima_p0_candidates = os.path.join("src", "outputs", "lima", "p0_route_candidates.csv")
-
-    if args.report_p0:
-        figures = generate_p0_figures(Path("src") / "outputs")
-        print("[run.py] Reporte P0 regenerado desde los CSV consolidados:")
-        for name, path in figures.items():
-            print(f"  {name}: {path}")
-        return 0
 
     # Las demás acciones sí necesitan el stack geoespacial y de entrenamiento.
     # Se importan después para que --report-p0 dependa solo de pandas/matplotlib.
@@ -114,8 +106,6 @@ def main():
     from src.main_process.visualizeNYC import visualize_segments_csv, visualize_nodes_edges
     from src.train.trainer import train_and_evaluate
     from src.main_process.project_lima_times import project_lima_times
-    from src.routes.lima_p0 import build_lima_p0_candidates
-    from src.routes.evaluate_p0 import evaluate_predictions
 
     if args.project_lima_times or args.lima_p0:
         projection = project_lima_times(
@@ -123,41 +113,6 @@ def main():
             os.path.join("src", "data", "processed", "graph"),
         )
         print("[run.py] Tiempos proyectados para Lima:", projection["edges_path"])
-
-    if args.lima_p0:
-        candidates = build_lima_p0_candidates(lima_graph_dir, lima_p0_candidates)
-        print(f"[run.py] Rutas P0 Lima: {len(candidates)}")
-        p0_results = []
-        p0_route_paths = {}
-        for model_name in ("gat", "gatv2"):
-            p0_config = Config(
-                model=model_name,
-                feature_profile="p0",
-                epochs=args.epochs or 200,
-                seed=args.seed if args.seed is not None else 42,
-                device=args.device or "cpu",
-            )
-            result = train_and_evaluate(
-                p0_config,
-                processed_dir=lima_graph_dir,
-                evaluate=True,
-                route_candidates_csv=lima_p0_candidates,
-            )
-            route_predictions = os.path.join(result["run_dir"], "route_predictions", "all_routes.csv")
-            p0_route_paths[model_name] = Path(route_predictions)
-            p0_results.append(evaluate_predictions(route_predictions, model_name.upper()))
-
-        import pandas as pd
-        report_path = os.path.join("src", "outputs", "lima", "p0_metrics.csv")
-        pd.concat(p0_results, ignore_index=True).to_csv(report_path, index=False, float_format="%.6f")
-        print(f"[run.py] Reporte P0 Lima: {report_path}")
-        figures = generate_p0_figures(
-            Path("src") / "outputs",
-            p0_route_paths["gat"],
-            p0_route_paths["gatv2"],
-        )
-        print(f"[run.py] Figuras P0 Lima: {figures['scatter']}, {figures['bins']}")
-        return 0
 
     if args.model:
     
@@ -254,17 +209,6 @@ def main():
                 print(f"  {key}: {path}")
         except Exception as e:
             print(f"[run.py] Failed to run route analysis: {e}")
-            return 1
-
-    # Generar reporte tex_data.json si se pide
-    if args.gen_report:
-        from src.reports.report_builder import generate_tex_data_report
-        print("[run.py] Generando tex_data.json...")
-        try:
-            out_path = generate_tex_data_report()
-            print(f"[run.py] Reporte generado: {out_path}")
-        except Exception as e:
-            print(f"[run.py] Error al generar reporte: {e}")
             return 1
 
     return 0

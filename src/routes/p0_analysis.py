@@ -15,7 +15,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from src.routes.evaluate_p0 import evaluate_predictions, load_valid_predictions
+from evaluate_p0 import (
+    TEST_PHASES,
+    TestPhase,
+    evaluate_predictions,
+    load_valid_predictions,
+    normalize_test_phase,
+)
 
 
 ROUTE_KEYS = ["scenario_id", "route_type", "line", "start_stop_id", "end_stop_id", "hops"]
@@ -27,6 +33,8 @@ DEFAULT_TRANSFER_MAX_KM = 0.15
 DEFAULT_SEGMENTS_PER_SIDE = 14
 SUBSAMPLE_FRACTIONS = (0.25, 0.50, 0.75)
 SUBSAMPLE_SEEDS = (20260921, 20260922, 20260923)
+FIXED_P0_LENGTH_VMIN = 0.0
+FIXED_P0_LENGTH_VMAX = 50.0
 
 
 def _sha256(path: Path) -> str:
@@ -276,7 +284,7 @@ def _build_multiline_routes(
     result = result.drop_duplicates(["_canonical_hops"]).drop(columns="_canonical_hops").sort_values(
         ["tol_prox", "line_pair", "length_real_km", "hops"]
     ).reset_index(drop=True)
-    result.insert(0, "route_id", [f"P0_ML_{index:05d}" for index in range(1, len(result) + 1)])
+    result.insert(0, "route_id", [f"ML_{index:05d}" for index in range(1, len(result) + 1)])
     result.insert(1, "scenario_id", result["route_id"])
     if not result["transfer_count"].eq(1).all():
         raise AssertionError("Toda ruta multi-línea debe contener una sola transferencia.")
@@ -326,15 +334,53 @@ def _r2_subsampling(
     return pd.DataFrame(rows)
 
 
-def _plot_target_prediction(data_by_model: dict[str, pd.DataFrame], output: Path) -> None:
+def _resolve_plot_scale(
+    data_by_model: dict[str, pd.DataFrame],
+    reference_data: dict[str, pd.DataFrame] | None = None,
+) -> dict[str, float]:
+    """Use the P0 baseline as the fixed scale reference for all phases."""
+    source = reference_data if reference_data is not None else data_by_model
+    values = []
+    for frame in source.values():
+        if frame.empty:
+            continue
+        values.extend(
+            np.nanmax(frame[["target", "pred"]].to_numpy(dtype=float), axis=1).tolist()
+        )
+    time_max = max(values) if values else 1.0
+    return {
+        "time_min": 0.0,
+        "time_max": float(time_max),
+        "length_vmin": FIXED_P0_LENGTH_VMIN,
+        "length_vmax": FIXED_P0_LENGTH_VMAX,
+    }
+
+
+def _plot_target_prediction(
+    data_by_model: dict[str, pd.DataFrame],
+    output: Path,
+    plot_scale: dict[str, float] | None = None,
+) -> None:
+    plot_scale = plot_scale or _resolve_plot_scale(data_by_model)
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-    maximum = max(frame[["target", "pred"]].to_numpy(dtype=float).max() for frame in data_by_model.values())
     for axis, (model, data) in zip(axes, data_by_model.items()):
         plot = axis.scatter(
             data["target"], data["pred"], c=data["length_real_km"],
-            cmap="viridis", vmin=0, vmax=50, s=14, alpha=0.75,
+            cmap="viridis",
+            vmin=plot_scale["length_vmin"],
+            vmax=plot_scale["length_vmax"],
+            s=14,
+            alpha=0.75,
         )
-        axis.plot([0, maximum], [0, maximum], "--", color="black", linewidth=1)
+        axis.plot(
+            [plot_scale["time_min"], plot_scale["time_max"]],
+            [plot_scale["time_min"], plot_scale["time_max"]],
+            "--",
+            color="black",
+            linewidth=1,
+        )
+        axis.set_xlim(plot_scale["time_min"], plot_scale["time_max"])
+        axis.set_ylim(plot_scale["time_min"], plot_scale["time_max"])
         axis.set_title(model)
         axis.set_xlabel("Tiempo objetivo proyectado (s)")
         axis.grid(alpha=0.2)
@@ -375,15 +421,25 @@ def _plot_bins(metrics: pd.DataFrame, output: Path) -> None:
     plt.close(fig)
 
 
-def _plot_residuals(data_by_model: dict[str, pd.DataFrame], output: Path) -> None:
+def _plot_residuals(
+    data_by_model: dict[str, pd.DataFrame],
+    output: Path,
+    plot_scale: dict[str, float] | None = None,
+) -> None:
+    plot_scale = plot_scale or _resolve_plot_scale(data_by_model)
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     for column, (model, data) in enumerate(data_by_model.items()):
         residual = data["pred"].to_numpy(dtype=float) - data["target"].to_numpy(dtype=float)
         plot = axes[column].scatter(
             data["target"], residual, c=data["length_real_km"],
-            cmap="viridis", vmin=0, vmax=50, s=14, alpha=0.75,
+            cmap="viridis",
+            vmin=plot_scale["length_vmin"],
+            vmax=plot_scale["length_vmax"],
+            s=14,
+            alpha=0.75,
         )
         axes[column].axhline(0, color="black", linestyle="--", linewidth=1)
+        axes[column].set_xlim(plot_scale["time_min"], plot_scale["time_max"])
         axes[column].set_title(f"{model}: residual frente al objetivo")
         axes[column].set_xlabel("Tiempo objetivo (s)")
         axes[column].set_ylabel("Residual pred - target (s)")
@@ -486,23 +542,41 @@ def _plot_r2_subsampling(results: pd.DataFrame, output: Path) -> None:
     plt.close(fig)
 
 
-def generate_p0_report(
+def generate_report(
     outputs_dir: Path,
     gat_path: Path,
     gatv2_path: Path,
     transfer_max_km: float = DEFAULT_TRANSFER_MAX_KM,
     segments_per_side: int = DEFAULT_SEGMENTS_PER_SIDE,
+    test_p: str = "p1",
 ) -> dict[str, Path]:
     outputs_dir = Path(outputs_dir)
-    result_dir = outputs_dir / "lima"
+    test_p = normalize_test_phase(test_p)
+    result_dir = outputs_dir / "lima" / test_p
     figure_dir = result_dir / "figures"
     result_dir.mkdir(parents=True, exist_ok=True)
     figure_dir.mkdir(parents=True, exist_ok=True)
     paths_by_model = {"GAT": Path(gat_path), "GATv2": Path(gatv2_path)}
-    data_by_model = {model: load_valid_predictions(path, "pred") for model, path in paths_by_model.items()}
+    data_by_model = {
+        model: load_valid_predictions(path, "pred", test_p)
+        for model, path in paths_by_model.items()
+    }
     _assert_same_routes(data_by_model["GAT"], data_by_model["GATv2"])
+    reference_paths = {
+        "GAT": outputs_dir / "all_routes_gat.csv",
+        "GATv2": outputs_dir / "all_routes_gatv2.csv",
+    }
+    reference_data = {
+        model: load_valid_predictions(path, "pred", "p0")
+        for model, path in reference_paths.items()
+        if path.exists()
+    }
+    plot_scale = _resolve_plot_scale(data_by_model, reference_data or data_by_model)
     metrics = pd.concat(
-        [evaluate_predictions(path, model, "pred") for model, path in paths_by_model.items()],
+        [
+            evaluate_predictions(path, model, "pred", test_p)
+            for model, path in paths_by_model.items()
+        ],
         ignore_index=True,
     )
     global_diagnostics = _diagnostic_table(data_by_model, None)
@@ -523,23 +597,23 @@ def generate_p0_report(
         .agg(r2_mean="mean", r2_sd="std", r2_min="min", r2_max="max")
     )
     paths = {
-        "metrics": result_dir / "p0_metrics.csv",
-        "global_diagnostics": result_dir / "p0_diagnostics_global.csv",
-        "by_bin": result_dir / "p0_diagnostics_by_bin.csv",
-        "by_line": result_dir / "p0_diagnostics_by_line.csv",
-        "by_route_type": result_dir / "p0_diagnostics_by_route_type.csv",
-        "top_errors": result_dir / "p0_top_errors.csv",
-        "uniline_routes": result_dir / "p0_uniline_routes.csv",
-        "multiline_routes": result_dir / "p0_multiline_routes.csv",
-        "r2_subsampling": result_dir / "p0_r2_subsampling.csv",
-        "r2_subsampling_summary": result_dir / "p0_r2_subsampling_summary.csv",
-        "audit": result_dir / "p0_data_audit.json",
-        "scatter": figure_dir / "p0_target_vs_prediction.png",
-        "bins": figure_dir / "p0_performance_by_bin.png",
-        "residuals": figure_dir / "p0_residual_diagnostics.png",
-        "bias_structure": figure_dir / "p0_bias_structure.png",
-        "multiline_composition": figure_dir / "p0_multiline_composition.png",
-        "r2_subsampling_figure": figure_dir / "p0_r2_subsampling.png",
+        "metrics": result_dir / f"{test_p}_metrics.csv",
+        "global_diagnostics": result_dir / f"{test_p}_diagnostics_global.csv",
+        "by_bin": result_dir / f"{test_p}_diagnostics_by_bin.csv",
+        "by_line": result_dir / f"{test_p}_diagnostics_by_line.csv",
+        "by_route_type": result_dir / f"{test_p}_diagnostics_by_route_type.csv",
+        "top_errors": result_dir / f"{test_p}_top_errors.csv",
+        "uniline_routes": result_dir / f"{test_p}_uniline_routes.csv",
+        "multiline_routes": result_dir / f"{test_p}_multiline_routes.csv",
+        "r2_subsampling": result_dir / f"{test_p}_r2_subsampling.csv",
+        "r2_subsampling_summary": result_dir / f"{test_p}_r2_subsampling_summary.csv",
+        "audit": result_dir / f"{test_p}_data_audit.json",
+        "scatter": figure_dir / f"{test_p}_target_vs_prediction.png",
+        "bins": figure_dir / f"{test_p}_performance_by_bin.png",
+        "residuals": figure_dir / f"{test_p}_residual_diagnostics.png",
+        "bias_structure": figure_dir / f"{test_p}_bias_structure.png",
+        "multiline_composition": figure_dir / f"{test_p}_multiline_composition.png",
+        "r2_subsampling_figure": figure_dir / f"{test_p}_r2_subsampling.png",
     }
     for table, key in (
         (metrics, "metrics"), (global_diagnostics, "global_diagnostics"),
@@ -567,9 +641,9 @@ def generate_p0_report(
         json.dumps(audit, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
-    _plot_target_prediction(data_by_model, paths["scatter"])
+    _plot_target_prediction(data_by_model, paths["scatter"], plot_scale)
     _plot_bins(metrics, paths["bins"])
-    _plot_residuals(data_by_model, paths["residuals"])
+    _plot_residuals(data_by_model, paths["residuals"], plot_scale)
     _plot_bias_structure(by_line, by_bin, paths["bias_structure"])
     _plot_multiline_composition(
         multiline, unique_transfers, transfer_max_km, paths["multiline_composition"]
