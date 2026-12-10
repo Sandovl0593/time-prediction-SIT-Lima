@@ -1,188 +1,84 @@
-# time-prediction-SIT-Lima
+# Estimación de tiempos de viaje en la red formal de Lima
 
-Predicción de tiempos de viaje en la red de Sistema Integrado de Transporte de Lima (SIT) usando modelos basados en grafos y secuencias temporales.
+Este proyecto estudia cómo representar una parte de la red formal de transporte de Lima mediante un grafo y cómo estimar tiempos de viaje con modelos de atención sobre grafos. El análisis se centra en el corredor BRT del Metropolitano y las líneas 1 a 9 del Metro incluidas en el escenario de red construido.
 
-## Preprocesamiento — NYC MTA (load_nyc_mta)
+El propósito es comparar distintas formas de describir las rutas y sus estaciones, y observar cuáles ofrecen mejores resultados frente a una referencia temporal proyectada. El trabajo es una evaluación metodológica: no es un sistema de información en tiempo real ni valida horarios de operación para pasajeros.
 
-Descripción detallada del preprocesamiento específico para el dataset NYC MTA Subway.
+![Red de transporte considerada en el escenario de planificación de Lima y Callao](docs/assets/red-planificada-lima.png)
 
-Contexto
-- El módulo `src/data/load_nyc_mta.py` procesa datos tipo GTFS del sistema de metro de Nueva York (MTA Subway). La red incluye múltiples líneas, estaciones complejas (intercambios), servicios en ambas direcciones y registros temporales (stop_times) que permiten estimar tiempos observados entre estaciones.
+*Ámbito de red tomado como referencia para el estudio. La red analizada es la representación formal construida para las pruebas.*
 
-Relación teórica con GeoPandas y NetworkX
-- GeoPandas: se usa para representar las estaciones y las trazas de servicio como GeoDataFrames (`Point` y `LineString`). GeoPandas maneja CRS y operaciones geométricas; aquí se carga en EPSG:4326 (WGS84) y se reproyecta a EPSG:3857 para calcular distancias métricas (columnas `_x`, `_y`).
-- NetworkX: la topología de la red se modela como un `nx.MultiDiGraph` (grafos dirigidos con aristas paralelas). NetworkX almacena atributos por nodo/arista que luego emplean los encoders GNN (por ejemplo GAT) y el decoder MLP (entrada: `z_src || z_dst || edge_attr` → salida escalar).
+## Qué se hizo
 
-Importancia
-- Normalizar y proyectar correctamente las geometrías permite calcular longitudes reales por arista (`length_m`) y construir features espaciales consistentes.
-- Construir un grafo estructural y añadir tiempos observados (`travel_time_s`) proporciona la señal supervisada necesaria para tareas de regresión de tiempos de viaje.
+El estudio integra la red de Lima como estaciones y conexiones, con atributos asociados a los nodos y las aristas. La representación final contiene 252 nodos y 270 aristas. Sobre ella se compararon dos arquitecturas, GAT y GATv2, para estimar tiempos de viaje.
 
-Etapas y submódulos (resumen funcional)
+Para construir una referencia temporal en Lima se emplearon registros observados del metro de Nueva York. Estos registros se convirtieron en tasas de tiempo por distancia y se trasladaron a conexiones de Lima con características comparables. El BRT recibió un ajuste separado y las transferencias se trataron con una regla propia. Por ello, los tiempos resultantes son una **referencia proyectada para el escenario**, no mediciones de la operación limeña.
 
-1) `_parse_bool_like(v)`
-	- Helper para interpretar valores booleanos en CSV (acepta `"1"|"true"|"si"|"y"`, `1`, `True`, etc.).
+Las pruebas comparan cuatro configuraciones:
 
-2) `_load_nodes_from_csv(path)`
-	- Entrada: CSV de estaciones (mínimo `GTFS Stop ID`, `GTFS Latitude`, `GTFS Longitude`).
-	- Salida: `gdf_nodes` (GeoDataFrame, CRS EPSG:4326) con columnas derivadas `_x`, `_y` (EPSG:3857), `is_cbd` y `geometry`.
-	- Notas: reproyecta a EPSG:3857 para obtener coordenadas métricas y añade atributos útiles para el grafo.
+| Prueba | Información incorporada |
+| --- | --- |
+| P0 | Configuración base de la red |
+| P1 | P0 más una etiqueta que describe el tipo de curva de la ruta |
+| P2 | P0 más cuatro perfiles de densidad contextual de las estaciones |
+| P3 | P1 y P2 combinadas |
 
-3) `_build_lines_from_nodes(gdf_nodes)`
-	- Agrupa por columna `Line`, ordena estaciones (algoritmo basado en PCA sobre coordenadas proyectadas) y crea `LineString` por servicio.
-	- Salida: `gdf_lines` (GeoDataFrame) y `line_orders` (lista ordenada usada para construir aristas espaciales).
-	- Advertencia: el ordering por PCA funciona bien para trayectos aproximadamente lineales; si dispone de `stop_sequence` de GTFS, es más fiable.
+Las densidades representan condiciones de día y noche, tanto para días laborables como para feriados. En P2 se incorporan conjuntamente; por tanto, las comparaciones no permiten aislar el efecto de una sola condición.
 
-4) `_build_graph_from_nodes_and_lines(gdf_nodes, line_orders)`
-	- Crea `nx.MultiDiGraph`, añade nodos con atributos (`lon`,`lat`,`x`,`y`,`borough`,`is_cbd`,`lines`,`structure`,`geometry`).
-	- Añade aristas espaciales bidireccionales entre estaciones consecutivas con atributos: `line`, `length_m`, `geometry` y flag `spatial=True`.
-	- Razonamiento: el grafo resultante representa la conectividad física del metro y sirve como base para GNNs.
+## Resultados principales
 
-5) `_process_stop_times(stop_times_path, ...)`
-	- Si se proporcionan `stop_times` (o se detectan en la misma carpeta), parsea tiempos de llegada/salida por viaje, empareja par-a-par estaciones consecutivas y calcula tiempos observados promedio por arista (`travel_time_s`).
-	- Maneja inconsistencias de `stop_id` (p. ej. sufijos alfabéticos) con una función de mapeo robusta.
-	- Añade aristas con `observed=True` y `route_id` cuando aplica; calcula también `length_m` si no existe.
+P2 con GAT fue la única de las ocho combinaciones evaluadas que cumplió los tres límites contextuales definidos para comparar predicciones con la referencia proyectada:
 
-6) `save_processed_graph(G, gdf_nodes, gdf_lines, out_dir)`
-	- Serializa `nodes.csv`, `edges.csv`, `lines.csv` en `out_dir` (por defecto `src/data/processed`), exportando geometrías como WKT (`geometry_wkt`) para facilitar recarga.
+| Indicador | P2–GAT | P2–GATv2 | Límite del estudio |
+| --- | ---: | ---: | ---: |
+| Error porcentual medio (MAPE) | 6.16 % | 8.17 % | Hasta 10 % |
+| Percentil 90 del error porcentual | 10.59 % | 12.70 % | Hasta 20 % |
+| Recorridos con error de hasta 10 % | 87.3 % | 72.1 % | Al menos 80 % |
 
-7) `load_processed_gdfs(processed_dir)`
-	- Reconstruye GeoDataFrames y el grafo a partir de los CSVs procesados (útil para evitar reprocesar raw cada vez).
+Los porcentajes corresponden a 3,521 recorridos completos; las conexiones de transferencia se analizaron por separado. Estos límites son un criterio comparativo definido para este proyecto, no un estándar operativo.
 
-8) `visualize_nodes_edges(...)`
-	- Herramienta rápida para inspeccionar mapas de nodos y líneas con Matplotlib/GeoPandas.
+![Comparación de las pruebas frente a los límites contextuales del estudio](docs/assets/criterio-referencia-proyectada.png)
 
-9) `load_nyc_mta(path, stop_times_path=None, trips_path=None)`
-	- Orquestador: ejecuta las etapas anteriores, intenta autodetectar `stop_times` y `trips` en el mismo directorio, procesa y guarda los CSVs en `src/data/processed`.
-	- Nota: imprime resumen (`num_nodes`, `num_edges`) y guarda los artefactos procesados.
+La comparación por longitud también favorece a P2: en los seis intervalos de distancia y para ambas arquitecturas, su MAE fue menor que en P0, P1 y P3. P3 combina densidad y tipo de curva, pero no mejoró el MAE de P2 en esos doce cruces de intervalo y arquitectura.
 
-Formato esperado de entrada (mínimo)
-```
-GTFS Stop ID,GTFS Latitude,GTFS Longitude
-Line (opcional),Borough (opcional),CBD (opcional),Structure (opcional)
-```
+![Cambios de MAE de P2 frente a P0, P1 y P3 por longitud](docs/assets/comparacion-mae-p2.png)
 
-Salidas principales
-- `src/data/processed/nodes.csv`  — atributos de nodos + `geometry_wkt`
-- `src/data/processed/edges.csv`  — aristas (u,v,key,atributos..., `geometry_wkt`)
-- `src/data/processed/lines.csv`  — geometrías de servicio por `Line`
+El desglose de P3 por perfiles de densidad permite examinar las diferencias entre pruebas dentro de grupos de rutas. Esta lectura es descriptiva: las densidades se incorporan en conjunto y están correlacionadas, por lo que no se atribuyen los cambios a una condición específica.
 
-Buena prácticas y advertencias
-- Verifique encoding y valores nulos en los CSVs originales; convertir identificadores a `str` evita problemas de matching.
-- La reproyección a EPSG:3857 es adecuada para distancias a escala metropolitana; para análisis global use reproyección apropiada.
-- El ordering por PCA es heurístico; si dispone de `stop_sequence` en GTFS, es preferible usarlo para ordenar paradas por viaje.
-- `stop_times` debe contener columnas de trip/stop y tiempos (arrival/departure) en formato numérico o convertible; si no existen, el módulo solo construye la geometría/estructura.
+![MAPE de P0 a P3 por perfil y tercil de densidad](docs/assets/p3-mape-densidad.png)
 
-Ejemplo de uso corto
-```python
-from src.data.load_nyc_mta import load_nyc_mta, load_processed_gdfs
+### Contraste con recorridos cronometrados
 
-# Procesar raw GTFS-like (genera archivos en src/data/processed)
-load_nyc_mta("data/rawNYC/MTA_Subway_Stations.csv")
+También se compararon las predicciones guardadas con 11 recorridos cronometrados en el BRT y la Línea 1. En esta muestra, las ocho combinaciones de prueba y arquitectura presentaron un sesgo promedio de sobreestimación. Para P2–GAT, el MAPE fue 59.3 % en BRT y 31.6 % en Línea 1.
 
-# Cargar procesados posteriormente
-gdf_nodes, gdf_lines = load_processed_gdfs("src/data/processed")
-```
+![Error por recorrido cronometrado para P2](docs/assets/validacion-cronometrada-p2.png)
 
-## Modelos
+Esta muestra es pequeña y no incluye repeticiones ni información completa sobre fecha, hora y condiciones del servicio. El contraste sirve como advertencia sobre la distancia entre la referencia proyectada y los tiempos observados; no constituye una validación general de la operación en Lima.
 
-Este repositorio considera los siguientes encoders espaciales. Todos los
-modelos incluyen un decoder MLP a nivel de arista (entrada: `z_src || z_dst || edge_attr` → salida escalar),
-listo para tareas de regresión de tiempo de viaje.
+## Alcance y próximos pasos
 
-| Modelo | Descripción | Tipo |
-|--------|-------------|------|
-| `gat` | Graph Attention Network (GAT) encoder + edge-level MLP decoder | Espacial |
-| `gatv2` | GATv2 encoder + edge-level MLP decoder | Espacial |
-| `graphsage` | GraphSAGE encoder + edge-level MLP decoder | Espacial |
+El análisis se limita a la red formal representada y a una ejecución de cada configuración. No cubre todos los servicios de Lima y Callao, el transporte informal, la congestión en tiempo real ni las variaciones cotidianas de la operación. Tampoco demuestra que P2–GAT sea la configuración óptima para otras redes o datos.
 
-## Uso
+El hallazgo principal es que, entre las configuraciones probadas, el uso conjunto de densidades contextuales ofreció el resultado más consistente frente a la referencia proyectada. Esto plantea una oportunidad para ampliar el estudio con más observaciones locales, registradas en distintas condiciones de servicio, y con atributos contextuales más precisos. Antes de utilizar las estimaciones para informar tiempos reales o apoyar decisiones de operación, será necesario validarlas con datos representativos de Lima.
 
-```bash
-# Instalar dependencias
-pip install -r requirements.txt
+## Reproducción de los informes
 
-# Entrenar un modelo
-python run.py --model gat --epochs 50
-python run.py --model gatv2 --epochs 50
-python run.py --model graphsage --epochs 50
+Instala las dependencias con:
 
-# Personalizar hiperparámetros
-python run.py --model gat --hidden_dim 128 --num_layers 3 --lr 0.0005
-```
+    pip install -r requirements.txt
 
-## Métricas
+Los informes de comparación se generan sobre las predicciones guardadas con:
 
-- MSE, RMSE, MAE, MAPE (%), R²
+    python run.py --report-validation
 
-## Reporte reproducible de P0
+Este proceso no vuelve a entrenar los modelos. Requiere los archivos de predicciones P0–P3 y los datos procesados de la red en las ubicaciones esperadas por el proyecto.
 
-Con `src/outputs/all_routes_gat.csv` y
-`src/outputs/all_routes_gatv2.csv` actualizados, el reporte completo se
-regenera sin entrenar nuevamente:
+Las predicciones generadas y los resultados guardados bajo **src/outputs** no están incluidos en el control de versiones. Por ello, clonar el repositorio no basta para reproducir las cifras y figuras anteriores: primero deben estar disponibles los archivos de entrada correspondientes. Las dependencias generales del proyecto se encuentran en **requirements.txt**.
 
-```bash
-python run.py --report-p0
-```
+## Organización del repositorio
 
-Para Lima, cada CSV conserva una sola orientación canónica por secuencia de
-nodos: una ruta y su reversa representan el mismo recorrido físico. El grafo
-procesado sigue la misma convención y serializa una sola arista no dirigida por
-tramo o transferencia.
+- **src/data**: lectura y preparación de la información de las redes.
+- **src/main_process**: construcción del grafo de Lima y preparación de los tiempos de referencia.
+- **src/routes**: evaluación de modelos y generación de informes.
+- **docs/assets**: figuras incluidas en este README.
 
-## Validación P0--P3 sin reentrenamiento
-
-Con los ocho archivos `all_routes` congelados, el contraste de desempeño se
-regenera en modo de solo lectura:
-
-```bash
-python run.py --report-validation
-```
-
-El informe contrasta ventanas observadas de NYC con predicciones de Lima entre
-1 y 10 km ($\pm0.25$ km); ese contraste externo no usa los objetivos
-proyectados de Lima. Por separado, calcula el ajuste de las ocho predicciones a
-la referencia proyectada sobre las 3 549 rutas y clasifica el error porcentual
-absoluto de cada caso completo: hasta 10 % como banda preliminar, entre 10 % y
-20 % para revisión y más de 20 % fuera de la banda de interpretación por ruta.
-El resumen se desagrega por red, modo, línea y longitud; las 28 conexiones de
-transferencia se conservan aparte porque su objetivo proviene de una fórmula
-fija y no representa una duración completa de viaje.
-
-El filtro agregado del estudio exige MAPE de hasta 10 %, percentil 90 del
-error porcentual de hasta 20 % y al menos 80 % de rutas dentro de la banda de
-10 %. Es un criterio contextual para planificación preliminar del escenario,
-no una norma operativa de Lima ni un umbral universal de GAT/GATv2. El CSV por
-ruta incluye tolerancias equivalentes en segundos, y el resumen informa MAE,
-RMSE, sesgo, $R^2$ y diferencias pareadas entre pruebas. También verifica que
-la población de rutas y sus objetivos estén alineados entre P0--P3 y entre
-GAT/GATv2.
-
-Los CSV y la auditoría con hashes de entrada quedan en
-`src/outputs/lima/validation/`. La clasificación `curve_type` es manual y
-proviene del grafo real del plan ATU; P1 y P3 contienen predicciones del modelo
-con ese atributo incorporado. La densidad se analiza como característica
-contextual de Lima. Estas señales no acreditan por sí mismas semejanza
-morfológica ni poblacional entre NYC y Lima.
-El mismo directorio conserva además `p0_p3_performance_by_length_bin.csv` y,
-si `matplotlib` está disponible, su figura: RMSE, MAE, sesgo y $R^2$ de cada P y modelo en los bins originales
-de longitud. Esta evidencia interna se mantiene separada del contraste externo
-NYC--Lima porque usa los targets proyectados de Lima.
-También se generan cuatro figuras específicas de fase: `p0_baseline_by_length.png`
-fija el patrón de referencia; `p1_curve_type_by_length.png` contrasta P1 con
-P0; `p2_density_evidence.png` amplía la comparación por longitud y densidad;
-y `p3_combined_evidence.png` distingue la mejora frente a P0 de la comparación
-directa con P2. Todas se derivan de las predicciones congeladas, sin
-reentrenamiento, cuando `matplotlib` está disponible. En entornos sin esa
-dependencia se generan los CSV y la auditoría, y el registro indica que se
-omitieron las figuras.
-Los cambios de MAE de los estratos de curva y densidad se comparan con P0 de
-la misma arquitectura, para no confundir el efecto de la fase con la diferencia
-entre GAT y GATv2.
-
-El comando valida que ambos modelos contengan las mismas rutas, comprueba que
-`pred` coincida con la suma de predicciones de aristas y escribe en
-`src/outputs/lima/` las métricas globales y por bin, los diagnósticos de
-residuales y los resultados por línea. Además construye rutas multi-línea con
-una sola transferencia de hasta 0.15 km, sin enumerar todas las permutaciones,
-y ejecuta tres experimentos de R² con submuestras estratificadas de 25, 50 y
-75 % para los conjuntos uni-línea y multi-línea.
