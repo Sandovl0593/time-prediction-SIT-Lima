@@ -14,8 +14,6 @@ import os
 import json
 from pathlib import Path
 
-from src.routes.plot_lima_p0 import generate_p0_figures
-
 from src.config import Config
 
 def parse_args():
@@ -51,6 +49,14 @@ def parse_args():
         help=(
             "Recalcular métricas, auditoría y figuras P0 desde "
             "src/outputs/all_routes_gat.csv y all_routes_gatv2.csv, sin reentrenar"
+        ),
+    )
+    parser.add_argument(
+        "--report-validation",
+        action="store_true",
+        help=(
+            "Validar P0--P3 desde las predicciones congeladas: bandas de error por ruta, "
+            "ajuste estratificado y targets observados NYC contra predicciones Lima; no entrena"
         ),
     )
 
@@ -97,6 +103,30 @@ def parse_args():
 
 def main():
     args = parse_args()
+
+    # Estos dos reportes son de solo lectura sobre predicciones ya exportadas.
+    # Se ejecutan antes de importar el stack de entrenamiento para garantizar
+    # que no se entrene ni se alteren los all_routes durante la validación.
+    if args.report_p0:
+        from src.routes.p0_analysis import generate_report
+
+        report = generate_report(
+            outputs_dir=Path("src/outputs"),
+            gat_path=Path("src/outputs/all_routes_gat.csv"),
+            gatv2_path=Path("src/outputs/all_routes_gatv2.csv"),
+            test_p="p0",
+        )
+        for name, path in report.items():
+            print(f"[run.py] {name}: {path}")
+        return 0
+
+    if args.report_validation:
+        from src.routes.validation_report import generate_validation_report
+
+        report = generate_validation_report()
+        for name, path in report.__dict__.items():
+            print(f"[run.py] {name}: {path}")
+        return 0
 
     lima_graph_dir = os.path.join("src", "data", "processedLima")
 

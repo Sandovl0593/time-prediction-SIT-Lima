@@ -16,8 +16,8 @@ import pandas as pd
 
 SRC_PATH = Path(__file__).resolve().parent.parent
 
-DEFAULT_GAT_PATH = SRC_PATH / "outputs/p3_all_routes_gat.csv"
-DEFAULT_GATV2_PATH = SRC_PATH / "outputs/p3_all_routes_gatv2.csv"
+DEFAULT_GAT_PATH = SRC_PATH / "outputs/all_routes_gat.csv"
+DEFAULT_GATV2_PATH = SRC_PATH / "outputs/all_routes_gatv2.csv"
 REQUIRED_COLUMNS = {"target", "tol_prox", "has_target", "covered"}
 TEST_PHASES = ("p0", "p1", "p2", "p3")
 TestPhase = Literal["p0", "p1", "p2", "p3"]

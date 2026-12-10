@@ -15,13 +15,22 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from evaluate_p0 import (
-    TEST_PHASES,
-    TestPhase,
-    evaluate_predictions,
-    load_valid_predictions,
-    normalize_test_phase,
-)
+try:  # Allows both `python -m src.routes...` and direct script execution.
+    from .evaluate_p0 import (
+        TEST_PHASES,
+        TestPhase,
+        evaluate_predictions,
+        load_valid_predictions,
+        normalize_test_phase,
+    )
+except ImportError:  # pragma: no cover - compatibility for legacy direct calls.
+    from evaluate_p0 import (
+        TEST_PHASES,
+        TestPhase,
+        evaluate_predictions,
+        load_valid_predictions,
+        normalize_test_phase,
+    )
 
 
 ROUTE_KEYS = ["scenario_id", "route_type", "line", "start_stop_id", "end_stop_id", "hops"]

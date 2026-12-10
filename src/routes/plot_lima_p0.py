@@ -20,7 +20,7 @@ def generate_figures(
     gatv2_path: Path = DEFAULT_GATV2_PATH,
     transfer_max_km: float = DEFAULT_TRANSFER_MAX_KM,
     segments_per_side: int = DEFAULT_SEGMENTS_PER_SIDE,
-    test_p: str = "p1",
+    test_p: str = "p0",
 ) -> dict[str, Path]:
     """Compatibility wrapper for the complete phase reporting pipeline."""
     return generate_report(
@@ -39,7 +39,7 @@ def main() -> None:
     parser.add_argument("--gatv2", type=Path, default=DEFAULT_GATV2_PATH)
     parser.add_argument("--transfer-max-km", type=float, default=DEFAULT_TRANSFER_MAX_KM)
     parser.add_argument("--segments-per-side", type=int, default=DEFAULT_SEGMENTS_PER_SIDE)
-    parser.add_argument("--test-p", choices=TEST_PHASES, default="p1")
+    parser.add_argument("--test-p", choices=TEST_PHASES, default="p0")
     args = parser.parse_args()
     for name, path in generate_figures(
         args.outputs_dir,

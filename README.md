@@ -129,6 +129,56 @@ nodos: una ruta y su reversa representan el mismo recorrido físico. El grafo
 procesado sigue la misma convención y serializa una sola arista no dirigida por
 tramo o transferencia.
 
+## Validación P0--P3 sin reentrenamiento
+
+Con los ocho archivos `all_routes` congelados, el contraste de desempeño se
+regenera en modo de solo lectura:
+
+```bash
+python run.py --report-validation
+```
+
+El informe contrasta ventanas observadas de NYC con predicciones de Lima entre
+1 y 10 km ($\pm0.25$ km); ese contraste externo no usa los objetivos
+proyectados de Lima. Por separado, calcula el ajuste de las ocho predicciones a
+la referencia proyectada sobre las 3 549 rutas y clasifica el error porcentual
+absoluto de cada caso completo: hasta 10 % como banda preliminar, entre 10 % y
+20 % para revisión y más de 20 % fuera de la banda de interpretación por ruta.
+El resumen se desagrega por red, modo, línea y longitud; las 28 conexiones de
+transferencia se conservan aparte porque su objetivo proviene de una fórmula
+fija y no representa una duración completa de viaje.
+
+El filtro agregado del estudio exige MAPE de hasta 10 %, percentil 90 del
+error porcentual de hasta 20 % y al menos 80 % de rutas dentro de la banda de
+10 %. Es un criterio contextual para planificación preliminar del escenario,
+no una norma operativa de Lima ni un umbral universal de GAT/GATv2. El CSV por
+ruta incluye tolerancias equivalentes en segundos, y el resumen informa MAE,
+RMSE, sesgo, $R^2$ y diferencias pareadas entre pruebas. También verifica que
+la población de rutas y sus objetivos estén alineados entre P0--P3 y entre
+GAT/GATv2.
+
+Los CSV y la auditoría con hashes de entrada quedan en
+`src/outputs/lima/validation/`. La clasificación `curve_type` es manual y
+proviene del grafo real del plan ATU; P1 y P3 contienen predicciones del modelo
+con ese atributo incorporado. La densidad se analiza como característica
+contextual de Lima. Estas señales no acreditan por sí mismas semejanza
+morfológica ni poblacional entre NYC y Lima.
+El mismo directorio conserva además `p0_p3_performance_by_length_bin.csv` y,
+si `matplotlib` está disponible, su figura: RMSE, MAE, sesgo y $R^2$ de cada P y modelo en los bins originales
+de longitud. Esta evidencia interna se mantiene separada del contraste externo
+NYC--Lima porque usa los targets proyectados de Lima.
+También se generan cuatro figuras específicas de fase: `p0_baseline_by_length.png`
+fija el patrón de referencia; `p1_curve_type_by_length.png` contrasta P1 con
+P0; `p2_density_evidence.png` amplía la comparación por longitud y densidad;
+y `p3_combined_evidence.png` distingue la mejora frente a P0 de la comparación
+directa con P2. Todas se derivan de las predicciones congeladas, sin
+reentrenamiento, cuando `matplotlib` está disponible. En entornos sin esa
+dependencia se generan los CSV y la auditoría, y el registro indica que se
+omitieron las figuras.
+Los cambios de MAE de los estratos de curva y densidad se comparan con P0 de
+la misma arquitectura, para no confundir el efecto de la fase con la diferencia
+entre GAT y GATv2.
+
 El comando valida que ambos modelos contengan las mismas rutas, comprueba que
 `pred` coincida con la suma de predicciones de aristas y escribe en
 `src/outputs/lima/` las métricas globales y por bin, los diagnósticos de
